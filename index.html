@@ -41,6 +41,8 @@ td input{width:62px}td select{width:56px}
 <button id="scan">Scan both</button>
 <p id="msg" class="warn"></p>
 <div id="auto"></div>
+<button type="button" id="more">Also check 1xBet team totals and double chance (next 5 games, uses extra credits)</button>
+<p id="moremsg" class="warn"></p>
 <h2>Other bookmakers (check by hand)</h2>
 <p style="font-size:13px">If your bookmaker pays <b>at least</b> the number shown, tap <b>Yes</b>. No typing needed. If not, skip it.</p>
 <div class="wrap" id="found"></div>
@@ -283,13 +285,22 @@ function xbet(ev,book){
   var list=[];if(!book)return list;
   book.markets.forEach(function(m){m.outcomes.forEach(function(o){
     var home=o.name===ev.home_team,pick=null;
+    if(m.key==='draw_no_bet')pick=home?'DNB1':'DNB2';
+    if(m.key==='double_chance'){
+      var hasH=o.name.indexOf(ev.home_team)>=0,hasA=o.name.indexOf(ev.away_team)>=0,hasD=/draw/i.test(o.name);
+      pick=hasH&&hasD?'1X':hasA&&hasD?'X2':hasH&&hasA?'12':null;
+    }
+    if(m.key==='team_totals'||m.key==='alternate_team_totals'){
+      if(o.name==='Over')pick=(o.description===ev.home_team?'Home':o.description===ev.away_team?'Away':'?')+' over '+o.point;
+    }
+    if(m.key==='alternate_totals')pick=o.name+' '+o.point;
     if(m.key==='h2h')pick=home?'1':o.name===ev.away_team?'2':'X';
     if(m.key==='totals')pick=o.name+' '+o.point;
     if(m.key==='spreads'){
       var n=o.point;
       pick=n===-0.5?(home?'1':'2'):n===0.5?(home?'1X':'X2'):n===0?(home?'DNB1':'DNB2'):'AH '+(home?'Home ':'Away ')+(n>0?'+':'')+n;
     }
-    if(PICKS.indexOf(pick)>=0&&o.price>1)list.push({pick:pick,odds:o.price});
+    if(PICKS.indexOf(pick)>=0&&o.price>1&&!list.some(function(q){return q.pick===pick}))list.push({pick:pick,odds:o.price});
   })});
   return list;
 }
@@ -324,7 +335,7 @@ function parse(data,league){
     if(!sharp.every(function(x){return x>1}))return;
     var goals={},t=book.markets.filter(function(x){return x.key==='totals'})[0];
     if(t)t.outcomes.forEach(function(o){goals[o.name]=o.price;goals.line=o.point});
-    out.push({x:xbet(ev,books.onexbet),line:goals.line,o:goals.Over,u:goals.Under,match:ev.home_team+' v '+ev.away_team,league:league,kickoff:localTime(ev.commence_time),h:sharp[0],d:sharp[1],a:sharp[2],at:Date.now()});
+    out.push({id:ev.id,x:xbet(ev,books.onexbet),line:goals.line,o:goals.Over,u:goals.Under,match:ev.home_team+' v '+ev.away_team,league:league,kickoff:localTime(ev.commence_time),h:sharp[0],d:sharp[1],a:sharp[2],at:Date.now()});
   });
   return out;
 }
@@ -386,7 +397,7 @@ $('scan').onclick=function(){
   var left='';
   Promise.all(menus.map(function(m){
     var league=m.options[m.selectedIndex].text;
-    return get(API+'/'+encodeURIComponent(m.value)+'/odds?bookmakers=pinnacle,onexbet&markets=h2h,totals,spreads&oddsFormat=decimal').then(function(r){left=r.left;return parse(r.data,league)});
+    return get(API+'/'+encodeURIComponent(m.value)+'/odds?bookmakers=pinnacle,onexbet&markets=h2h,totals,spreads&oddsFormat=decimal').then(function(r){left=r.left;var list=parse(r.data,league);list.forEach(function(f){f.sport=m.value});return list});
   })).then(function(lists){
     found=[].concat.apply([],lists);
     // keep typed prices; refresh the sharp odds behind them
@@ -399,6 +410,25 @@ $('scan').onclick=function(){
     autoCheck();
     $('msg').textContent=found.length+' matches checked, '+n+' games shortlisted.'+(left?' Credits left: '+left:'');
   }).catch(fail);
+};
+$('more').onclick=function(){
+  var games=found.filter(function(f){return f.id&&f.sport&&new Date(f.kickoff)>new Date()}).sort(function(a,b){return a.kickoff<b.kickoff?-1:1}).slice(0,5);
+  if(!games.length){$('moremsg').textContent='Scan first';return}
+  $('moremsg').textContent='Checking...';
+  var added=0,failed=0,left='';
+  Promise.all(games.map(function(f){
+    var teams=f.match.split(' v ');
+    return get(API+'/'+encodeURIComponent(f.sport)+'/events/'+encodeURIComponent(f.id)+'/odds?bookmakers=onexbet&markets=double_chance,draw_no_bet,team_totals,alternate_team_totals&oddsFormat=decimal').then(function(r){
+      left=r.left;
+      var book=(r.data.bookmakers||[])[0];
+      var extra=xbet({home_team:r.data.home_team||teams[0],away_team:r.data.away_team||teams[1]},book);
+      extra.forEach(function(q){if(!f.x.some(function(y){return y.pick===q.pick})){f.x.push(q);added++}});
+    }).catch(function(){failed++});
+  })).then(function(){
+    try{localStorage.setItem('shortlist',JSON.stringify(found))}catch(e){}
+    autoCheck();
+    $('moremsg').textContent=(added?added+' extra 1xBet prices received.':'The feed returned no extra 1xBet prices for these games.')+(failed?' '+failed+' requests failed.':'')+(left?' Credits left: '+left:'');
+  });
 };
 try{found=JSON.parse(localStorage.getItem('shortlist'))||[]}catch(e){found=[]}
 renderShort();
