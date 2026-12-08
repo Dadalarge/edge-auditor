@@ -18,6 +18,11 @@ table{border-collapse:collapse;width:100%;font-size:13px;margin-bottom:8px}
 td,th{border-bottom:1px solid #e5e7eb;padding:5px;text-align:left}
 td input{width:62px}td select{width:56px}
 .warn{color:#9a3412;font-size:13px}
+.game{border-top:2px solid #dde1e6;padding:8px 0}
+.row{padding:8px 0;border-bottom:1px solid #eef0f3;font-size:14px}
+.row button{margin:6px 8px 0 0}
+.row input{display:inline-block;width:90px}
+.ok{color:#14532d;font-weight:bold}.bad{color:#b91c1c;font-weight:bold}
 </style>
 </head>
 <body>
@@ -32,9 +37,12 @@ td input{width:62px}td select{width:56px}
 <label>League 2<select id="sport2"></select></label>
 <label>Lowest price per game<input id="low" type="number" step="0.05" value="1.30"></label>
 <label>Highest price per game<input id="high" type="number" step="0.05" value="2.20"></label>
+<label>Games in the next (days)<input id="days" type="number" min="1" value="7"></label>
 <button id="scan">Scan both</button>
 <p id="msg" class="warn"></p>
-<p style="font-size:13px">Best candidates first. Type the Bet9ja price for each. Your slip builds below from those that pass. A candidate is not a bet until its price passes.</p>
+<div id="auto"></div>
+<h2>Other bookmakers (check by hand)</h2>
+<p style="font-size:13px">If your bookmaker pays <b>at least</b> the number shown, tap <b>Yes</b>. No typing needed. If not, skip it.</p>
 <div class="wrap" id="found"></div>
 </section>
 
@@ -61,6 +69,7 @@ td input{width:62px}td select{width:56px}
 <h2>2. Build slip</h2>
 <label>Bankroll (NGN)<input id="bank" type="number" min="0" value="20000"></label>
 <label>Max legs<select id="max"><option>1</option><option>2</option><option>3</option><option>4</option><option selected>5</option></select></label>
+<label>Prices from<select id="source"><option value="auto">1xBet (automatic)</option><option value="typed">My Yes / typed prices</option></select></label>
 <label>Choose by<select id="rank"><option value="chance">Highest win chance</option><option value="edge">Biggest edge</option></select></label>
 <button id="build">Build</button>
 <div class="wrap" id="slip"></div>
@@ -178,7 +187,7 @@ function sharpOf(r){return [r.h,r.d,r.a,r.line,r.o,r.u]}
 function leg(r){
   var a=assess(r.pick,r.odds,sharpOf(r))||{win:0,push:0,ev:-1,none:true};
   var out={match:r.match,league:r.league,kickoff:r.kickoff,pick:r.pick,odds:r.odds,win:a.win,push:a.push,ev:a.ev,need:(1-a.push)/r.odds};
-  out.status=new Date(r.kickoff)<=new Date()?'started':r.at&&Date.now()-r.at>1800000?'old: rescan':a.ev>SUSPECT?'re-check odds':a.ev>=bar(r.pick)?'PASS':'reject';
+  out.status=new Date(r.kickoff)<=new Date()?'started':a.ev>SUSPECT?'re-check odds':r.at&&Date.now()-r.at>3600000?'old: rescan':a.ev>=bar(r.pick)?'PASS':'reject';
   if(a.none)out.status='needs goal odds';
   return out;
 }
@@ -186,16 +195,17 @@ function table(head,rows){return '<table><tr>'+head.map(function(h){return '<th>
 
 function drawBoard(){
   $('board').innerHTML=db.board.length?table(['Match','Pick','Odds','Win chance','Break-even','Edge','Status',''],db.board.map(function(r,i){var l=leg(r);
-    return [esc(l.match),esc(l.pick),l.odds,pct(l.win)+(l.push?' (refund '+pct(l.push)+')':''),pct(l.need),pct(l.ev),l.status,'<button class="alt" data-del="'+i+'">x</button>']})):'';
+    return [esc(l.match),esc(l.pick)+(r.auto?' (1xBet)':''),l.odds,pct(l.win)+(l.push?' (refund '+pct(l.push)+')':''),pct(l.need),pct(l.ev),l.status,'<button class="alt" data-del="'+i+'">x</button>']})):'';
 }
 function today(){var d=new Date();return d.getFullYear()+'-'+(d.getMonth()+1)+'-'+d.getDate()}
 function build(){
   var open={};db.slips.forEach(function(s){s.legs.forEach(function(l){if(!l.result)open[l.match.toLowerCase()]=1})});
   var best={};
-  db.board.map(leg).forEach(function(l){var k=l.match.toLowerCase();var score=function(x){return $('rank').value==='edge'?x.ev:x.win/(1-x.push)};if(l.status==='PASS'&&!open[k]&&(!best[k]||score(l)>score(best[k])))best[k]=l});
+  db.board.filter(function(r){return (r.auto?'auto':'typed')===$('source').value}).map(leg).forEach(function(l){var k=l.match.toLowerCase();var score=function(x){return $('rank').value==='edge'?x.ev:x.win/(1-x.push)};if(l.status==='PASS'&&!open[k]&&(!best[k]||score(l)>score(best[k])))best[k]=l});
   var legs=Object.keys(best).map(function(k){return best[k]}).sort(function(a,b){return $('rank').value==='edge'?b.ev-a.ev:b.win/(1-b.push)-a.win/(1-a.push)}).slice(0,+$('max').value);
   current=null;
-  if(!legs.length){$('slip').innerHTML='<p><b>NO BET.</b> No new leg passes.</p>';return}
+  if(!legs.length){var old=db.board.filter(function(r){return (r.auto?'auto':'typed')===$('source').value&&leg(r).status==='old: rescan'}).length;
+    $('slip').innerHTML='<p><b>NO BET.</b> '+(old?old+' saved prices are over an hour old. Tap Scan both: your prices stay.':'No price passes.')+'</p>';return}
   var odds=1,ret=1,all=1,some=1;
   legs.forEach(function(l){odds*=l.odds;ret*=l.win*l.odds+l.push;all*=l.win;some*=l.win+l.push});
   var ev=ret-1,bank=+$('bank').value||0;
@@ -268,18 +278,53 @@ $('leagues').onclick=function(){$('msg').textContent='Loading...';get(API).then(
   $('msg').textContent='Pick your leagues, then Scan both.';
 }).catch(fail)};
 var SHOW=12;
+// turn 1xBet's feed prices into the app's pick names
+function xbet(ev,book){
+  var list=[];if(!book)return list;
+  book.markets.forEach(function(m){m.outcomes.forEach(function(o){
+    var home=o.name===ev.home_team,pick=null;
+    if(m.key==='h2h')pick=home?'1':o.name===ev.away_team?'2':'X';
+    if(m.key==='totals')pick=o.name+' '+o.point;
+    if(m.key==='spreads'){
+      var n=o.point;
+      pick=n===-0.5?(home?'1':'2'):n===0.5?(home?'1X':'X2'):n===0?(home?'DNB1':'DNB2'):'AH '+(home?'Home ':'Away ')+(n>0?'+':'')+n;
+    }
+    if(PICKS.indexOf(pick)>=0&&o.price>1)list.push({pick:pick,odds:o.price});
+  })});
+  return list;
+}
+function autoCheck(){
+  var limit=Date.now()+(+$('days').value||7)*86400000,low=+$('low').value||1.01,high=+$('high').value||100;
+  var checked=0,passed=[],odd=0;
+  db.board=db.board.filter(function(r){return !r.auto});
+  found.forEach(function(f){
+    var t=new Date(f.kickoff).getTime();if(t<=Date.now()||t>limit)return;
+    (f.x||[]).forEach(function(q){
+      if(q.odds<low||q.odds>high)return;
+      var r={auto:true,line:f.line,o:f.o,u:f.u,match:f.match,league:f.league,kickoff:f.kickoff,pick:q.pick,odds:q.odds,h:f.h,d:f.d,a:f.a,at:f.at};
+      var l=leg(r);checked++;
+      if(l.status==='PASS'){db.board.push(r);passed.push(l)}else if(l.status==='re-check odds')odd++;
+    });
+  });
+  save();drawBoard();
+  passed.sort(function(a,b){return b.win/(1-b.push)-a.win/(1-a.push)});
+  $('auto').innerHTML='<h2>1xBet automatic check</h2><p>'+checked+' prices checked, <b>'+passed.length+' passed</b>.'+(odd?' '+odd+' ignored as suspiciously high.':'')+'</p>'+
+    (passed.length?table(['Match','Pick','1xBet','Edge'],passed.map(function(l){return [esc(l.match)+'<br><small>'+esc(l.kickoff.replace('T',' '))+'</small>',esc(l.pick),l.odds,pct(l.ev)]})):'');
+  $('source').value='auto';build();
+}
 function parse(data,league){
   var out=[];
   data.forEach(function(ev){
     if(new Date(ev.commence_time)<=new Date())return;
-    var book=(ev.bookmakers||[])[0];if(!book)return;
+    var books={};(ev.bookmakers||[]).forEach(function(b){books[b.key]=b});
+    var book=books.pinnacle;if(!book)return;
     var m=book.markets.filter(function(x){return x.key==='h2h'})[0];if(!m)return;
     var price={};m.outcomes.forEach(function(o){price[o.name]=o.price});
     var sharp=[price[ev.home_team],price.Draw,price[ev.away_team]];
     if(!sharp.every(function(x){return x>1}))return;
     var goals={},t=book.markets.filter(function(x){return x.key==='totals'})[0];
     if(t)t.outcomes.forEach(function(o){goals[o.name]=o.price;goals.line=o.point});
-    out.push({line:goals.line,o:goals.Over,u:goals.Under,match:ev.home_team+' v '+ev.away_team,league:league,kickoff:localTime(ev.commence_time),h:sharp[0],d:sharp[1],a:sharp[2],at:Date.now()});
+    out.push({x:xbet(ev,books.onexbet),line:goals.line,o:goals.Over,u:goals.Under,match:ev.home_team+' v '+ev.away_team,league:league,kickoff:localTime(ev.commence_time),h:sharp[0],d:sharp[1],a:sharp[2],at:Date.now()});
   });
   return out;
 }
@@ -294,33 +339,69 @@ function candidates(f){
   var list=Object.keys(best).map(function(k){return best[k]}).sort(function(a,b){return b.chance-a.chance});
   return {f:f,list:list};
 }
-var short=[];
+function entry(f,pick){return db.board.filter(function(r){return !r.auto&&r.match===f.match&&r.pick===pick&&r.kickoff===f.kickoff})[0]}
+function verdict(f,pick){
+  var r=entry(f,pick);if(!r)return '';
+  var st=leg(r).status;
+  if(st==='PASS')return '<span class="ok">Passes at '+r.odds+'</span>';
+  if(st==='re-check odds')return '<span class="bad">'+r.odds+' is far too high: wrong market? Check it.</span>';
+  if(st==='reject')return '<span class="bad">'+r.odds+' is too low</span>';
+  return '<span class="bad">'+esc(st)+'</span>';
+}
+function renderShort(){
+  var limit=Date.now()+(+$('days').value||7)*86400000;
+  var games=found.filter(function(f){var t=new Date(f.kickoff).getTime();return t>Date.now()&&t<=limit})
+    .map(candidates).filter(function(g){return g.list.length}).sort(function(a,b){return b.list[0].chance-a.list[0].chance}).slice(0,SHOW);
+  $('found').innerHTML=games.map(function(g){
+    var f=g.f,i=found.indexOf(f);
+    return '<div class="game"><b>'+esc(f.match)+'</b><br><small>'+esc(f.league)+', '+esc(f.kickoff.replace('T',' '))+'</small>'+g.list.map(function(c){
+      var r=entry(f,c.pick),at='data-i="'+i+'" data-p="'+esc(c.pick)+'"';
+      return '<div class="row"><b>'+esc(c.pick)+'</b>, win chance '+pct(c.win)+', needs <b>'+c.min.toFixed(2)+'</b><br>'+
+        '<button type="button" '+at+' data-yes="'+c.min.toFixed(2)+'">Yes</button>'+
+        '<input type="number" step="0.01" min="1.01" placeholder="or type" '+at+' value="'+(r?r.odds:'')+'"> <span>'+verdict(f,c.pick)+'</span></div>';
+    }).join('')+'</div>';
+  }).join('')||(found.length?'<p>No games in that date range. Raise the number of days.</p>':'');
+  return games.length;
+}
+function setPrice(i,pick,price){
+  var f=found[i];if(!f)return;
+  $('source').value='typed';
+  db.board=db.board.filter(function(r){return r.auto||!(r.match===f.match&&r.pick===pick&&r.kickoff===f.kickoff)});
+  if(price>1)db.board.push({line:f.line,o:f.o,u:f.u,match:f.match,league:f.league,kickoff:f.kickoff,pick:pick,odds:price,h:f.h,d:f.d,a:f.a,at:f.at});
+  save();drawBoard();build();
+}
+function showVerdict(el){
+  var i=+el.getAttribute('data-i'),p=el.getAttribute('data-p');
+  el.parentNode.querySelector('span').innerHTML=verdict(found[i],p);
+}
+$('found').addEventListener('change',function(e){var t=e.target;setPrice(+t.getAttribute('data-i'),t.getAttribute('data-p'),+t.value);showVerdict(t)});
+$('found').addEventListener('click',function(e){var t=e.target;if(!t.hasAttribute('data-yes'))return;
+  var price=+t.getAttribute('data-yes');t.parentNode.querySelector('input').value=price;
+  setPrice(+t.getAttribute('data-i'),t.getAttribute('data-p'),price);showVerdict(t)});
+$('days').onchange=renderShort;
 $('scan').onclick=function(){
   var menus=[$('sport'),$('sport2')].filter(function(m,i){return m.value&&(i===0||m.value!==$('sport').value)});
   if(!menus.length){$('msg').textContent='Load leagues first';return}
-  $('msg').textContent='Scanning...';$('found').innerHTML='';
+  $('msg').textContent='Scanning...';
   var left='';
   Promise.all(menus.map(function(m){
     var league=m.options[m.selectedIndex].text;
-    return get(API+'/'+encodeURIComponent(m.value)+'/odds?bookmakers=pinnacle&markets=h2h,totals&oddsFormat=decimal').then(function(r){left=r.left;return parse(r.data,league)});
+    return get(API+'/'+encodeURIComponent(m.value)+'/odds?bookmakers=pinnacle,onexbet&markets=h2h,totals,spreads&oddsFormat=decimal').then(function(r){left=r.left;return parse(r.data,league)});
   })).then(function(lists){
     found=[].concat.apply([],lists);
-    var games=found.map(candidates).filter(function(g){return g.list.length}).sort(function(a,b){return b.list[0].chance-a.list[0].chance}).slice(0,SHOW);
-    short=[];games.forEach(function(g){g.list.forEach(function(c){c.f=g.f;short.push(c)})});
-    $('found').innerHTML=short.length?table(['Match','Pick','Win chance','Lowest price to accept','Bet9ja price'],short.map(function(c){
-      return [esc(c.f.match)+'<br><small>'+esc(c.f.league)+', '+esc(c.f.kickoff.replace('T',' '))+'</small>',esc(c.pick),
-        pct(c.win)+(c.push?' (refund '+pct(c.push)+')':''),c.min.toFixed(2),
-        '<input type="number" step="0.01" min="1.01" data-i="'+found.indexOf(c.f)+'" data-p="'+esc(c.pick)+'">'];
-    })):'';
-    $('msg').textContent=found.length+' matches checked, '+games.length+' games shortlisted.'+(left?' Credits left: '+left:'');
+    // keep typed prices; refresh the sharp odds behind them
+    db.board.forEach(function(r){found.forEach(function(f){
+      if(f.match===r.match&&f.kickoff===r.kickoff){r.h=f.h;r.d=f.d;r.a=f.a;r.line=f.line;r.o=f.o;r.u=f.u;r.at=f.at}
+    })});
+    save();drawBoard();
+    try{localStorage.setItem('shortlist',JSON.stringify(found))}catch(e){}
+    var n=renderShort();
+    autoCheck();
+    $('msg').textContent=found.length+' matches checked, '+n+' games shortlisted.'+(left?' Credits left: '+left:'');
   }).catch(fail);
 };
-$('found').addEventListener('change',function(e){
-  var t=e.target,f=found[+t.getAttribute('data-i')],p=t.getAttribute('data-p');if(!f)return;
-  db.board=db.board.filter(function(r){return !(r.match===f.match&&r.pick===p&&r.kickoff===f.kickoff)});
-  if(+t.value>1)db.board.push({line:f.line,o:f.o,u:f.u,match:f.match,league:f.league,kickoff:f.kickoff,pick:p,odds:+t.value,h:f.h,d:f.d,a:f.a,at:f.at});
-  save();drawBoard();build();
-});
+try{found=JSON.parse(localStorage.getItem('shortlist'))||[]}catch(e){found=[]}
+renderShort();
 drawBoard();drawLog();
 </script>
 </body>
